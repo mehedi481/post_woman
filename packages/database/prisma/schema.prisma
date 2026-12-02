@@ -1,0 +1,564 @@
+// POST_WOMAN database schema. Design notes: docs/database/schema.md
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+// ─────────────────────────────────────────────────────────────
+// Better Auth core models (shape required by the Prisma adapter)
+// ─────────────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @db.VarChar(64)
+  name          String    @db.VarChar(100)
+  email         String    @unique @db.VarChar(255)
+  emailVerified Boolean   @default(false)
+  image         String?   @db.Text
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  sessions             Session[]
+  accounts             Account[]
+  organizationMembers  OrganizationMember[]
+  workspaceMembers     WorkspaceMember[]
+  ownedWorkspaces      Workspace[]          @relation("WorkspaceOwner")
+  defaultWorkspace     Workspace?           @relation("DefaultWorkspace")
+  activityLogs         ActivityLog[]
+  requestHistory       RequestHistory[]
+  variableValues       VariableCurrentValue[]
+  cookies              Cookie[]
+  wsSessions           WebSocketSessionMetadata[]
+  createdRequests      Request[]            @relation("RequestCreatedBy")
+  updatedRequests      Request[]            @relation("RequestUpdatedBy")
+  requestVersions      RequestVersion[]
+  sentInvitations      Invitation[]         @relation("InvitationInviter")
+  acceptedInvitations  Invitation[]         @relation("InvitationAcceptor")
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id @db.VarChar(64)
+  expiresAt DateTime
+  token     String   @unique @db.VarChar(255)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?  @db.VarChar(64)
+  userAgent String?  @db.Text
+  userId    String   @db.VarChar(64)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id @db.VarChar(64)
+  accountId             String    @db.VarChar(255)
+  providerId            String    @db.VarChar(64)
+  userId                String    @db.VarChar(64)
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?   @db.Text
+  refreshToken          String?   @db.Text
+  idToken               String?   @db.Text
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?   @db.Text
+  password              String?   @db.Text
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id @db.VarChar(64)
+  identifier String   @db.VarChar(255)
+  value      String   @db.Text
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Organizations (tables exist from Stage 1; features in Stage 5)
+// ─────────────────────────────────────────────────────────────
+
+enum OrganizationRole {
+  OWNER
+  ADMIN
+  EDITOR
+  VIEWER
+}
+
+model Organization {
+  id        String    @id @default(cuid()) @db.VarChar(32)
+  name      String    @db.VarChar(100)
+  slug      String    @unique @db.VarChar(64)
+  logoUrl   String?   @db.VarChar(2048)
+  settings  Json
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  members      OrganizationMember[]
+  workspaces   Workspace[]
+  activityLogs ActivityLog[]
+  invitations  Invitation[]
+
+  @@map("organization")
+}
+
+model OrganizationMember {
+  id             String           @id @default(cuid()) @db.VarChar(32)
+  organizationId String           @db.VarChar(32)
+  userId         String           @db.VarChar(64)
+  role           OrganizationRole
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+  @@map("organization_member")
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  REVOKED
+  EXPIRED
+}
+
+model Invitation {
+  id             String           @id @default(cuid()) @db.VarChar(32)
+  organizationId String           @db.VarChar(32)
+  email          String           @db.VarChar(255)
+  role           OrganizationRole
+  // Workspaces the invitee is added to on acceptance.
+  workspaceIds   Json
+  // SHA-256 of the random token; the raw token exists only in the invitation link.
+  tokenHash      String           @unique @db.Char(64)
+  status         InvitationStatus @default(PENDING)
+  // "<orgId>:<email>" while PENDING, null otherwise: one active invitation per email per org.
+  pendingKey     String?          @unique @db.VarChar(300)
+  expiresAt      DateTime
+  invitedById    String?          @db.VarChar(64)
+  acceptedById   String?          @db.VarChar(64)
+  respondedAt    DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invitedBy    User?        @relation("InvitationInviter", fields: [invitedById], references: [id], onDelete: SetNull)
+  acceptedBy   User?        @relation("InvitationAcceptor", fields: [acceptedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status])
+  @@index([email, status])
+  @@map("invitation")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Workspaces
+// ─────────────────────────────────────────────────────────────
+
+enum WorkspaceType {
+  PERSONAL
+  ORGANIZATION
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  EDITOR
+  VIEWER
+}
+
+model Workspace {
+  id               String        @id @default(cuid()) @db.VarChar(32)
+  name             String        @db.VarChar(100)
+  description      String?       @db.VarChar(500)
+  type             WorkspaceType
+  // Set iff type = PERSONAL (enforced by CHECK constraint in migration SQL).
+  ownerUserId      String?       @db.VarChar(64)
+  // Set iff type = ORGANIZATION.
+  organizationId   String?       @db.VarChar(32)
+  // Set only on a user's default personal workspace; makes provisioning idempotent.
+  defaultForUserId String?       @unique @db.VarChar(64)
+  settings         Json
+  version          Int           @default(1)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  deletedAt        DateTime?
+
+  owner        User?             @relation("WorkspaceOwner", fields: [ownerUserId], references: [id], onDelete: Cascade)
+  defaultFor   User?             @relation("DefaultWorkspace", fields: [defaultForUserId], references: [id], onDelete: Cascade)
+  organization Organization?     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  members      WorkspaceMember[]
+  activityLogs ActivityLog[]
+  collections  Collection[]
+  folders      Folder[]
+  requests     Request[]
+  environments Environment[]
+  history      RequestHistory[]
+  cookies      Cookie[]
+  wsSessions   WebSocketSessionMetadata[]
+
+  @@index([ownerUserId, deletedAt])
+  @@index([organizationId, deletedAt])
+  @@map("workspace")
+}
+
+model WorkspaceMember {
+  id          String        @id @default(cuid()) @db.VarChar(32)
+  workspaceId String        @db.VarChar(32)
+  userId      String        @db.VarChar(64)
+  role        WorkspaceRole
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+  @@map("workspace_member")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Activity / audit log
+// ─────────────────────────────────────────────────────────────
+
+model ActivityLog {
+  id             String   @id @default(cuid()) @db.VarChar(32)
+  actorUserId    String?  @db.VarChar(64)
+  organizationId String?  @db.VarChar(32)
+  workspaceId    String?  @db.VarChar(32)
+  action         String   @db.VarChar(64)
+  targetType     String   @db.VarChar(32)
+  targetId       String?  @db.VarChar(64)
+  // Never contains secrets; see docs/security.
+  metadata       Json
+  ipAddress      String?  @db.VarChar(64)
+  createdAt      DateTime @default(now())
+
+  actor        User?         @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  workspace    Workspace?    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@index([organizationId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@map("activity_log")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Collections, folders, requests (Stage 3)
+// ─────────────────────────────────────────────────────────────
+
+enum HttpMethod {
+  GET
+  POST
+  PUT
+  PATCH
+  DELETE
+  HEAD
+  OPTIONS
+}
+
+model Collection {
+  id            String    @id @db.VarChar(32)
+  workspaceId   String    @db.VarChar(32)
+  name          String    @db.VarChar(200)
+  description   String?   @db.Text
+  // AES-256-GCM envelope of the collection's auth config (inherited by children).
+  authConfigEnc String?   @db.Text
+  scripts       Json
+  position      Int       @default(0)
+  version       Int       @default(1)
+  createdById   String?   @db.VarChar(64)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  workspace Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  folders   Folder[]
+  requests  Request[]
+  variables CollectionVariable[]
+
+  @@index([workspaceId, deletedAt, position])
+  @@map("collection")
+}
+
+model Folder {
+  id             String    @id @db.VarChar(32)
+  workspaceId    String    @db.VarChar(32)
+  collectionId   String    @db.VarChar(32)
+  parentFolderId String?   @db.VarChar(32)
+  name           String    @db.VarChar(200)
+  authConfigEnc  String?   @db.Text
+  scripts        Json
+  position       Int       @default(0)
+  version        Int       @default(1)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+
+  workspace  Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  collection Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  parent     Folder?    @relation("FolderTree", fields: [parentFolderId], references: [id], onDelete: Cascade)
+  children   Folder[]   @relation("FolderTree")
+  requests   Request[]
+
+  @@index([collectionId, parentFolderId, position])
+  @@index([workspaceId])
+  @@map("folder")
+}
+
+model Request {
+  id            String     @id @db.VarChar(32)
+  workspaceId   String     @db.VarChar(32)
+  collectionId  String     @db.VarChar(32)
+  folderId      String?    @db.VarChar(32)
+  name          String     @db.VarChar(200)
+  method        HttpMethod
+  url           String     @db.Text
+  // Validated with requestDraftSchema pieces from @post-woman/shared.
+  params        Json
+  headers       Json
+  body          Json
+  settings      Json
+  scripts       Json
+  // Encrypted auth config (may contain credentials).
+  authConfigEnc String     @db.Text
+  position      Int        @default(0)
+  version       Int        @default(1)
+  createdById   String?    @db.VarChar(64)
+  updatedById   String?    @db.VarChar(64)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  deletedAt     DateTime?
+
+  workspace  Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  collection Collection       @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  folder     Folder?          @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  createdBy  User?            @relation("RequestCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy  User?            @relation("RequestUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  versions   RequestVersion[]
+  history    RequestHistory[]
+
+  @@index([collectionId, folderId, position])
+  @@index([workspaceId, deletedAt])
+  @@map("request")
+}
+
+model RequestVersion {
+  id          String   @id @default(cuid()) @db.VarChar(32)
+  requestId   String   @db.VarChar(32)
+  version     Int
+  // Encrypted snapshot of the request (name + draft) at this version.
+  snapshotEnc String   @db.MediumText
+  authorId    String?  @db.VarChar(64)
+  createdAt   DateTime @default(now())
+
+  request Request @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  author  User?   @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@unique([requestId, version])
+  @@map("request_version")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Environments and variables (Stage 3)
+// ─────────────────────────────────────────────────────────────
+
+enum EnvironmentKind {
+  STANDARD
+  GLOBALS
+}
+
+model Environment {
+  id          String          @id @db.VarChar(32)
+  workspaceId String          @db.VarChar(32)
+  name        String          @db.VarChar(200)
+  kind        EnvironmentKind @default(STANDARD)
+  // "globals" for the single GLOBALS environment of a workspace, otherwise null.
+  globalsKey  String?         @db.VarChar(16)
+  version     Int             @default(1)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  deletedAt   DateTime?
+
+  workspace Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  variables EnvironmentVariable[]
+
+  @@unique([workspaceId, globalsKey])
+  @@index([workspaceId, deletedAt])
+  @@map("environment")
+}
+
+model EnvironmentVariable {
+  id              String   @id @db.VarChar(32)
+  environmentId   String   @db.VarChar(32)
+  key             String   @db.VarChar(255)
+  // Plaintext initial value for non-secret variables only.
+  initialValue    String?  @db.Text
+  // Encrypted initial value for secret variables only.
+  initialValueEnc String?  @db.Text
+  isSecret        Boolean  @default(false)
+  enabled         Boolean  @default(true)
+  description     String?  @db.VarChar(1000)
+  position        Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  environment   Environment            @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+  currentValues VariableCurrentValue[]
+
+  @@unique([environmentId, key])
+  @@map("environment_variable")
+}
+
+model CollectionVariable {
+  id              String   @id @db.VarChar(32)
+  collectionId    String   @db.VarChar(32)
+  key             String   @db.VarChar(255)
+  initialValue    String?  @db.Text
+  initialValueEnc String?  @db.Text
+  isSecret        Boolean  @default(false)
+  enabled         Boolean  @default(true)
+  description     String?  @db.VarChar(1000)
+  position        Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  collection    Collection             @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  currentValues VariableCurrentValue[]
+
+  @@unique([collectionId, key])
+  @@map("collection_variable")
+}
+
+/// Per-user "current value" overrides. Always encrypted (may hold secrets).
+model VariableCurrentValue {
+  id                    String   @id @default(cuid()) @db.VarChar(32)
+  userId                String   @db.VarChar(64)
+  environmentVariableId String?  @db.VarChar(32)
+  collectionVariableId  String?  @db.VarChar(32)
+  valueEnc              String   @db.Text
+  updatedAt             DateTime @updatedAt
+
+  user                User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  environmentVariable EnvironmentVariable? @relation(fields: [environmentVariableId], references: [id], onDelete: Cascade)
+  collectionVariable  CollectionVariable?  @relation(fields: [collectionVariableId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, environmentVariableId])
+  @@unique([userId, collectionVariableId])
+  @@map("variable_current_value")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Execution history (Stage 3)
+// ─────────────────────────────────────────────────────────────
+
+model RequestHistory {
+  id           String   @id @default(cuid()) @db.VarChar(32)
+  workspaceId  String   @db.VarChar(32)
+  userId       String   @db.VarChar(64)
+  requestId    String?  @db.VarChar(32)
+  method       String   @db.VarChar(10)
+  // Final URL with secret values masked.
+  url          String   @db.Text
+  status       Int?
+  errorCode    String?  @db.VarChar(64)
+  durationMs   Int
+  responseSize Int      @default(0)
+  // Encrypted request snapshot (name + draft) for "open from history".
+  snapshotEnc  String   @db.MediumText
+  createdAt    DateTime @default(now())
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  request     Request?     @relation(fields: [requestId], references: [id], onDelete: SetNull)
+  testResults TestResult[]
+
+  @@index([workspaceId, userId, createdAt])
+  @@map("request_history")
+}
+
+model TestResult {
+  id           String  @id @default(cuid()) @db.VarChar(32)
+  historyId    String  @db.VarChar(32)
+  name         String  @db.VarChar(500)
+  passed       Boolean
+  errorMessage String? @db.Text
+  position     Int     @default(0)
+
+  history RequestHistory @relation(fields: [historyId], references: [id], onDelete: Cascade)
+
+  @@index([historyId])
+  @@map("test_result")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Cookies and WebSocket sessions (Stage 4)
+// ─────────────────────────────────────────────────────────────
+
+/// Server-side cookie jar, scoped per user AND workspace so personal and team cookies never mix.
+model Cookie {
+  id          String    @id @default(cuid()) @db.VarChar(32)
+  workspaceId String    @db.VarChar(32)
+  userId      String    @db.VarChar(64)
+  domain      String    @db.VarChar(255)
+  path        String    @db.VarChar(1024)
+  name        String    @db.VarChar(255)
+  // SHA-256 of domain + path + name: cookie identity within a jar (fits MySQL index limits).
+  cookieKey   String    @db.Char(64)
+  valueEnc    String    @db.Text
+  expiresAt   DateTime?
+  secure      Boolean   @default(false)
+  httpOnly    Boolean   @default(false)
+  sameSite    String?   @db.VarChar(8)
+  hostOnly    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId, cookieKey])
+  @@index([workspaceId, userId])
+  @@map("cookie")
+}
+
+/// Metadata only; message contents are never persisted.
+model WebSocketSessionMetadata {
+  id               String    @id @default(cuid()) @db.VarChar(32)
+  workspaceId      String    @db.VarChar(32)
+  userId           String    @db.VarChar(64)
+  url              String    @db.Text
+  connectedAt      DateTime  @default(now())
+  closedAt         DateTime?
+  closeCode        Int?
+  messagesSent     Int       @default(0)
+  messagesReceived Int       @default(0)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, userId, connectedAt])
+  @@map("websocket_session")
+}

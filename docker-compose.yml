@@ -1,0 +1,111 @@
+# POST_WOMAN production-style stack.
+#   cp .env.docker.example .env.docker   # fill in secrets
+#   docker compose --env-file .env.docker up -d --build
+#
+# Networks:
+#   internal — web ⇄ mysql, web ⇄ execution (no internet egress)
+#   egress   — execution ⇄ internet (outbound API calls)
+#   public   — web (and the execution WebSocket gateway) exposed to users
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-post_woman}
+      MYSQL_USER: ${MYSQL_USER:-post_woman}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks: [internal]
+    healthcheck:
+      test:
+        ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  execution:
+    build:
+      context: .
+      dockerfile: docker/execution/Dockerfile
+    restart: unless-stopped
+    environment:
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:?set INTERNAL_SERVICE_SECRET}
+      EXECUTION_ALLOW_PRIVATE_NETWORKS: ${EXECUTION_ALLOW_PRIVATE_NETWORKS:-false}
+      EXECUTION_ALLOWED_CIDRS: ${EXECUTION_ALLOWED_CIDRS:-}
+      EXECUTION_WS_ALLOWED_ORIGINS: ${PUBLIC_URL:?set PUBLIC_URL}
+      EXECUTION_RATE_LIMIT_PER_MINUTE: ${EXECUTION_RATE_LIMIT_PER_MINUTE:-120}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    # Only the WebSocket gateway (/v1/ws) needs to be reachable by browsers; put a reverse
+    # proxy in front that forwards only that path. /v1/http requires internal tokens anyway.
+    ports:
+      - "${EXECUTION_PUBLIC_PORT:-4000}:4000"
+    networks: [internal, egress]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      execution:
+        condition: service_started
+    environment:
+      DATABASE_URL: mysql://${MYSQL_USER:-post_woman}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-post_woman}?allowPublicKeyRetrieval=true
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET}
+      BETTER_AUTH_URL: ${PUBLIC_URL}
+      AUTH_REQUIRE_EMAIL_VERIFICATION: ${AUTH_REQUIRE_EMAIL_VERIFICATION:-false}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY}
+      ENCRYPTION_KEYS_PREVIOUS: ${ENCRYPTION_KEYS_PREVIOUS:-}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET}
+      EXECUTION_URL: http://execution:4000
+      EXECUTION_WS_PUBLIC_URL: ${EXECUTION_WS_PUBLIC_URL:?set EXECUTION_WS_PUBLIC_URL}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-console}
+      EMAIL_FROM: ${EMAIL_FROM:-POST_WOMAN <no-reply@example.com>}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    networks: [internal, public]
+    read_only: true
+    tmpfs: [/tmp, /app/apps/web/.next/cache]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  backup:
+    image: mysql:8.4
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-post_woman}
+      MYSQL_USER: ${MYSQL_USER:-post_woman}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - ./docker/backup/backup.sh:/backup.sh:ro
+      - ${BACKUP_HOST_DIR:-./backups}:/backups
+    networks: [internal]
+
+networks:
+  internal:
+    internal: true
+  egress: {}
+  public: {}
+
+volumes:
+  mysql-data: {}

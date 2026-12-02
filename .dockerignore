@@ -1,0 +1,14 @@
+**/node_modules
+**/.next
+**/dist
+**/coverage
+**/test-results
+**/playwright-report
+**/playwright/.auth
+apps/web/public/monaco
+packages/database/src/generated
+.env
+.env.*
+!.env.example
+.git
+docs

@@ -1,0 +1,17 @@
+node_modules/
+.next/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+!.env.docker.example
+*.tsbuildinfo
+packages/database/src/generated/
+apps/web/test-results/
+apps/web/playwright-report/
+.DS_Store
+apps/web/public/monaco/
+apps/web/playwright/.auth/
+backups/
+.env.docker

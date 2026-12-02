@@ -1,0 +1,27 @@
+{
+  "name": "@post-woman/database",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "prisma generate",
+    "migrate:dev": "prisma migrate dev",
+    "migrate:deploy": "prisma migrate deploy",
+    "typecheck": "tsc --noEmit",
+    "postinstall": "prisma generate"
+  },
+  "dependencies": {
+    "@prisma/adapter-mariadb": "7.10.1",
+    "@prisma/client": "7.10.1"
+  },
+  "devDependencies": {
+    "@post-woman/config": "workspace:*",
+    "@types/node": "^24.19.4",
+    "dotenv": "^17.4.2",
+    "prisma": "7.10.1",
+    "typescript": "^5.9.3"
+  }
+}
