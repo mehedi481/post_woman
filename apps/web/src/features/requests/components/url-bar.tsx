@@ -11,7 +11,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { useVariableValues } from "../lib/use-variable-values";
+import { useTabs } from "../store/tabs-context";
 import { methodColor } from "./method-badge";
+import { VariableInput } from "./variable-input";
 
 export function UrlBar({
   method,
@@ -22,6 +25,7 @@ export function UrlBar({
   onSend,
   onCancel,
   readOnly,
+  collectionId = null,
 }: {
   method: HttpMethod;
   url: string;
@@ -31,7 +35,12 @@ export function UrlBar({
   onSend: () => void;
   onCancel: () => void;
   readOnly?: boolean;
+  /** Collection of the saved request, for collection-variable hints. */
+  collectionId?: string | null;
 }) {
+  const workspaceId = useTabs((s) => s.workspaceId);
+  const environmentId = useTabs((s) => s.activeEnvironmentId);
+  const { lookup, environmentName } = useVariableValues(workspaceId, environmentId, collectionId);
   return (
     <div className="flex items-center gap-2">
       <div className="flex min-w-0 flex-1 items-center rounded-md border bg-background focus-within:ring-2 focus-within:ring-ring/40">
@@ -57,15 +66,16 @@ export function UrlBar({
             ))}
           </SelectContent>
         </Select>
-        <input
+        <VariableInput
           aria-label="Request URL"
-          className="h-8 min-w-0 flex-1 bg-transparent px-3 font-mono text-[13px] outline-none placeholder:text-muted-foreground/60"
           placeholder="https://api.example.com/v1/users  or  {{base_url}}/users"
           value={url}
+          onValueChange={onUrl}
+          lookup={lookup}
+          environmentName={environmentName}
           spellCheck={false}
           autoComplete="off"
           readOnly={readOnly}
-          onChange={(e) => onUrl(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing) {
               e.preventDefault();

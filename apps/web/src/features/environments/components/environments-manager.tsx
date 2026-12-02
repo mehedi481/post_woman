@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GlobeIcon, PlusIcon, Trash2Icon, VariableIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -28,6 +28,7 @@ function EnvironmentEditor({
   onDeleted: () => void;
 }) {
   const invalidate = useInvalidate();
+  const qc = useQueryClient();
   const [name, setName] = useState(env.name);
   const [rows, setRows] = useState<VariableRow[]>(() => toRows(env.variables));
   const [version, setVersion] = useState(env.version);
@@ -47,6 +48,8 @@ function EnvironmentEditor({
       setVersion(updated.version);
       setDirty(false);
       await invalidate.environments(workspaceId);
+      // Refresh variable previews (URL highlighting) that read this environment.
+      void qc.invalidateQueries({ queryKey: keys.environment(env.id) });
       toast.success("Environment saved");
     } catch (err) {
       if (err instanceof ApiError && err.code === "CONFLICT") {

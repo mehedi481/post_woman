@@ -1,10 +1,24 @@
 // Copies Monaco's AMD build into public/ so the editor is self-hosted (no CDN at runtime).
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { realpathSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 // The package's "exports" map hides package.json, so locate it via node_modules directly.
-const pkgDir = realpathSync(path.resolve(import.meta.dirname, "../node_modules/monaco-editor"));
+const linked = path.resolve(import.meta.dirname, "../node_modules/monaco-editor");
+if (!existsSync(linked)) {
+  console.error(
+    "\n  Dependencies are not installed. Run `pnpm install` in the repository root first.\n",
+  );
+  process.exit(1);
+}
+const pkgDir = realpathSync(linked);
 const pkgJson = path.join(pkgDir, "package.json");
 const { version } = JSON.parse(readFileSync(pkgJson, "utf8"));
 const src = path.join(path.dirname(pkgJson), "min", "vs");

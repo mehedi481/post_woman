@@ -55,6 +55,7 @@ export function RequestPane({
         onUrl={onUrl}
         onSend={onSend}
         onCancel={onCancel}
+        collectionId={tab.collectionId}
       />
       <Tabs defaultValue="params" className="flex min-h-0 flex-1 flex-col">
         <TabsList variant="line" className="h-8 shrink-0">
